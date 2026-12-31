@@ -1,0 +1,786 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ESP32-S3 × Depth Anything 3 — High-Quality Reconstruction</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three/three.module.js",
+        "three/addons/": "/static/vendor/three/"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #070d1a; --panel: #0f172a; --panel-2: #111c33; --border: #1e293b;
+      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
+      --green: #34d399; --amber: #fbbf24; --rose: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.4; }
+    header { position: sticky; top: 0; z-index: 20; display: flex; flex-direction: column; gap: 8px; padding: 10px 18px; background: rgba(11, 17, 32, 0.94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
+    .hdr-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 10px var(--green); }
+    .dot.busy { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+    h1 { font-size: 14.5px; margin: 0; }
+    .subtitle { font-size: 11px; color: var(--muted); }
+    .controls, .header-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .vram-wrap { display: flex; align-items: center; gap: 8px; padding: 4px 9px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border); font-size: 11px; }
+    .vram-bar { width: 60px; height: 6px; border-radius: 99px; background: #1e293b; overflow: hidden; }
+    .vram-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--green), var(--accent), var(--amber)); transition: width 0.25s ease; }
+    button, select { cursor: pointer; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 11px; font-weight: 600; }
+    button:hover:not(:disabled), select:hover { border-color: #334155; background: #1a2847; }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    button.on { border-color: var(--green); background: rgba(52, 211, 153, 0.14); color: #a7f3d0; }
+    button.off { border-color: var(--amber); background: rgba(251, 191, 36, 0.14); color: #fde68a; }
+    button.mode-static { border-color: var(--green); background: rgba(52, 211, 153, 0.18); color: #a7f3d0; }
+    button.mode-dyn { border-color: var(--rose); background: rgba(251, 113, 133, 0.18); color: #fecdd3; }
+    button.primary { border-color: var(--accent); background: rgba(56, 189, 248, 0.18); color: #bae6fd; }
+    button.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.18); color: #e0f2fe; }
+    button.tiny { padding: 3px 7px; font-size: 10px; border-radius: 5px; }
+    main { max-width: 1680px; margin: 0 auto; padding: 14px 18px 28px; display: grid; gap: 14px; }
+    section.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+    .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+    .panel-title { font-size: 13px; font-weight: 700; }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .cam-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 1350px) { .cam-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 820px) { .cam-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .cam-card { background: #0b1222; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+    .cam-card.stale { border-color: var(--rose); }
+    .cam-card.moving { border-color: var(--amber); }
+    .cam-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; font-size: 11px; font-weight: 700; border-bottom: 1px solid var(--border); gap: 6px; }
+    .cam-tag { display: flex; align-items: center; gap: 5px; }
+    .swatch { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+    .pill { display: none; padding: 1px 5px; border-radius: 4px; font-size: 9px; font-weight: 700; }
+    .pill.show { display: inline-block; }
+    .pill.stale { background: rgba(251, 113, 133, 0.22); color: #fecdd3; border: 1px solid var(--rose); }
+    .pill.moving { background: rgba(251, 191, 36, 0.22); color: #fde68a; border: 1px solid var(--amber); }
+    .cam-viewport { position: relative; aspect-ratio: 4 / 3; background: #05080f; display: flex; overflow: hidden; }
+    .cam-viewport img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cam-viewport.split img { width: 50%; height: 100%; object-fit: cover; }
+    .split-label { position: absolute; top: 4px; font-size: 9px; font-weight: 700; padding: 2px 4px; border-radius: 3px; background: rgba(7, 13, 26, 0.78); color: #cbd5e1; pointer-events: none; }
+    .split-label.left { left: 4px; }
+    .split-label.right { left: calc(50% + 4px); }
+    .cam-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 6px; padding: 6px 8px; font-size: 10.5px; color: var(--muted); border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+    .cam-stats span strong { color: var(--text); font-weight: 600; }
+    .cam-footer { display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; border-top: 1px solid var(--border); background: #0a101d; }
+    .scenes-grid { display: grid; grid-template-columns: 1fr 1.25fr; gap: 14px; }
+    .scenes-grid.single { grid-template-columns: 1fr; }
+    @media (max-width: 1020px) { .scenes-grid { grid-template-columns: 1fr; } }
+    .viewer-box { position: relative; height: 460px; border-radius: 8px; overflow: hidden; background: #060b16; border: 1px solid var(--border); }
+    .viewer-canvas { width: 100%; height: 100%; display: block; }
+    .viewer-img { width: 100%; height: 100%; object-fit: contain; display: none; background: #060b16; }
+    .viewer-overlay { position: absolute; left: 8px; bottom: 8px; padding: 4px 8px; border-radius: 5px; background: rgba(7, 13, 26, 0.82); border: 1px solid var(--border); font-size: 10.5px; color: var(--muted); pointer-events: none; }
+    .viewer-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    label.inline { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+    .kpi-grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+    @media (max-width: 1450px) { .kpi-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+    .kpi { background: #0b1222; border: 1px solid var(--border); border-radius: 8px; padding: 8px 9px; font-variant-numeric: tabular-nums; }
+    .kpi .label { font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi .val { font-size: 15.5px; font-weight: 700; margin-top: 2px; }
+    .kpi .sub { font-size: 10px; color: var(--muted); margin-top: 1px; }
+    .stats-split { display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; }
+    @media (max-width: 1020px) { .stats-split { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 10.5px; text-transform: uppercase; }
+    .chart-wrap { background: #0b1222; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    canvas#historyChart { width: 100%; height: 210px; display: block; }
+    .legend { display: flex; gap: 12px; font-size: 10.5px; color: var(--muted); }
+    .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="hdr-row">
+      <div class="brand">
+        <div id="statusDot" class="dot"></div>
+        <div>
+          <h1>ESP32-S3 × Depth Anything 3 — Multi-View Reconstruction</h1>
+          <div id="statusText" class="subtitle">Connecting...</div>
+        </div>
+      </div>
+      <div class="header-meta">
+        <select id="modelSelect">
+          <option value="depth-anything/DA3-SMALL">DA3-SMALL (Turbo)</option>
+          <option value="depth-anything/da3-base">DA3-BASE (Fast)</option>
+          <option value="depth-anything/DA3-LARGE-1.1" selected>DA3-LARGE-1.1 (Detail)</option>
+        </select>
+        <select id="resSelect">
+          <option value="784">784 px (Ultra)</option>
+          <option value="672">672 px (Hi-Res)</option>
+          <option value="560">560 px (Balanced)</option>
+          <option value="504" selected>504 px (High)</option>
+          <option value="336">336 px (Fast)</option>
+          <option value="280">280 px (Turbo)</option>
+        </select>
+        <div class="vram-wrap">
+          <span>VRAM</span>
+          <div class="vram-bar"><div id="vramFill" class="vram-fill"></div></div>
+          <strong id="vramText">—</strong>
+        </div>
+      </div>
+    </div>
+    <div class="hdr-row">
+      <div class="controls">
+        <button id="btnMode" class="mode-static">Mode: STATIC SCAN</button>
+        <button id="btnSimScene" class="on sim-only">Sim: Static</button>
+        <button id="btnRayPose" class="on">Ray Pose: ON</button>
+        <button id="btnFilter" class="on">Edge/MV Filter: ON</button>
+        <button id="btnCalibK" class="off">Known-K: OFF</button>
+        <button id="btnBurst" class="on">Burst: 4×</button>
+        <button id="btnUndist" class="on">Undist: ON</button>
+        <button id="btnSync" class="on">Sync: TRIG</button>
+      </div>
+      <div class="controls">
+        <button id="btnAddKf" class="primary">+ Add KF</button>
+        <button id="btnLockAe" class="off">Lock All AE</button>
+        <button id="btnCalibWorld" class="primary">Calib World</button>
+        <button id="btnMapAction">Reset Map</button>
+        <button id="btnRefine" class="primary">Hi-Res Refine</button>
+        <button id="btnCont" class="off">Continuous: OFF</button>
+        <button id="btnRun" class="primary">Run Batch Now</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Camera Streams (Settled moves or + Add KF append diverse viewpoints)</div>
+        <div class="pills" id="viewPills">
+          <button data-view="undist" class="active">Undistorted</button>
+          <button data-view="raw">Distorted (Wire)</button>
+          <button data-view="depth">DA3 Depth</button>
+          <button data-view="gt" class="sim-only">GT Render</button>
+          <button data-view="split">Split (Wire/Undist)</button>
+          <button id="btnResetCams" class="primary sim-only">Reset All Cams</button>
+        </div>
+      </div>
+      <div class="cam-grid" id="camGrid"></div>
+    </section>
+
+    <div id="scenesGrid" class="scenes-grid">
+      <section id="gtPanel" class="panel sim-only">
+        <div class="panel-head">
+          <div class="panel-title">Original Ground-Truth Scene</div>
+          <div class="viewer-toolbar">
+            <button id="gtMode3d" class="active">3D</button>
+            <button id="gtModeImg">Overview</button>
+            <button id="gtReset">Reset</button>
+          </div>
+        </div>
+        <div class="viewer-box">
+          <div id="gtCanvasHost" class="viewer-canvas"></div>
+          <img id="gtOverviewImg" class="viewer-img" src="/api/gt/overview.png" alt="Blender Overview" />
+          <div id="gtOverlay" class="viewer-overlay">Drag to orbit · Scroll to zoom</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title" id="da3Title">Joint Multi-View Reconstruction</div>
+          <div class="viewer-toolbar">
+            <button id="btnViewPts" class="active">Points</button>
+            <button id="btnViewMesh">Solid Mesh</button>
+            <label class="inline">Pt <input id="ptSize" type="range" min="0.005" max="0.04" step="0.002" value="0.014" style="width:70px;" /></label>
+            <a href="/api/export/latest.glb" download="da3_points.glb"><button type="button" class="tiny">Pts .GLB</button></a>
+            <a href="/api/export/latest_mesh.glb" download="da3_mesh.glb"><button type="button" class="tiny primary">Mesh .GLB</button></a>
+            <button id="da3Reset" class="tiny">Reset</button>
+          </div>
+        </div>
+        <div class="viewer-box">
+          <div id="da3CanvasHost" class="viewer-canvas"></div>
+          <div id="da3Overlay" class="viewer-overlay">Waiting for binary 3D stream...</div>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Quality, Convergence & Performance Telemetry</div>
+        <div class="subtitle" id="batchMeta">No completed batch yet</div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi"><div class="label">Keyframes</div><div class="val" id="kpiKfs">—</div><div class="sub" id="kpiBurstSub">burst 4×</div></div>
+        <div class="kpi"><div class="label">Haze Stripped</div><div class="val" id="kpiFilter">—</div><div class="sub" id="kpiFilterSub">edge / MV</div></div>
+        <div class="kpi"><div class="label">Solid Mesh</div><div class="val" id="kpiMesh">—</div><div class="sub" id="kpiMeshSub">TSDF faces</div></div>
+        <div class="kpi"><div class="label">Pose ATE</div><div class="val" id="kpiAte">—</div><div class="sub" id="kpiRot">—</div></div>
+        <div class="kpi"><div class="label">Forward / Post</div><div class="val" id="kpiInf">—</div><div class="sub" id="kpiFps">—</div></div>
+        <div class="kpi"><div class="label">Peak VRAM</div><div class="val" id="kpiVram">—</div><div class="sub">MB</div></div>
+        <div class="kpi"><div class="label">Shutter Skew</div><div class="val" id="kpiSkew">—</div><div class="sub" id="kpiSyncMode">—</div></div>
+        <div class="kpi"><div class="label">Mean Conf</div><div class="val" id="kpiConf">—</div><div class="sub" id="kpiDepthShape">—</div></div>
+        <div class="kpi"><div class="label">Anchor Err</div><div class="val" id="kpiAnc">—</div><div class="sub" id="kpiBf16">bf16</div></div>
+      </div>
+
+      <div class="stats-split">
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr><th>Node</th><th>Depth Min</th><th>Depth Mean</th><th>Depth Max</th><th>Conf</th><th>GT Pos Err</th><th>Motion MAD</th><th>Drop / FEC</th></tr>
+            </thead>
+            <tbody id="metricsBody"></tbody>
+          </table>
+        </div>
+        <div class="chart-wrap">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong id="chartTitle" style="font-size:11.5px;">Batch History: Pose ATE & Latency</strong>
+            <div class="legend" id="chartLegend">
+              <span><i style="background:#34d399;"></i>ATE cm</span>
+              <span><i style="background:#38bdf8;"></i>Total s</span>
+            </div>
+          </div>
+          <canvas id="historyChart" width="600" height="210"></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    const NODE_COLORS = ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#fb7185"];
+    let currentView = "undist";
+    let display3d = "points";
+    let camCardsBuilt = false;
+    let latestState = null;
+    let cloudSeq = 0, meshSeq = 0;
+    let cloudFetching = false, meshFetching = false;
+    let lastCloudInfo = "", lastMeshInfo = "";
+    let da3HasFitted = false;
+    let lastSeqs = {};
+    let lastChartW = 0;
+    let allAeLocked = false;
+    let frameAbort = null, frameFetching = false;
+    let gtLoaded = false, hasGt = true;
+
+    let THREE = null, OrbitControls = null, GLTFLoader = null;
+    let gtViewer = null, da3Viewer = null;
+    let da3PointsObj = null, da3MeshObj = null, da3LinesObj = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    async function loadThree() {
+      THREE = await import("three");
+      ({ OrbitControls } = await import("three/addons/OrbitControls.js"));
+      ({ GLTFLoader } = await import("three/addons/GLTFLoader.js"));
+    }
+
+    // On-demand WebGL viewer (renders only on orbit interaction, resize, or geometry update)
+    function createViewer(hostEl, { addLights = false, addGrid = false } = {}) {
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x060b16);
+      const camera = new THREE.PerspectiveCamera(48, Math.max(1, hostEl.clientWidth) / Math.max(1, hostEl.clientHeight), 0.01, 500);
+      camera.position.set(3, 2.5, 4);
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(Math.max(1, hostEl.clientWidth), Math.max(1, hostEl.clientHeight));
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      hostEl.innerHTML = "";
+      hostEl.appendChild(renderer.domElement);
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.1;
+      if (addLights) {
+        scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x1e293b, 1.35));
+        const d1 = new THREE.DirectionalLight(0xffffff, 1.35); d1.position.set(4, 7, 5); scene.add(d1);
+        const d2 = new THREE.DirectionalLight(0x93c5fd, 0.7); d2.position.set(-5, -3, -4); scene.add(d2);
+      }
+      if (addGrid) scene.add(new THREE.GridHelper(6, 12, 0x334155, 0x172033));
+      const contentGroup = new THREE.Group();
+      scene.add(contentGroup);
+
+      let rafPending = false;
+      let dampingFrames = 0;
+      const renderNow = () => {
+        rafPending = false;
+        const moved = controls.update();
+        renderer.render(scene, camera);
+        if (moved && dampingFrames > 0) {
+          dampingFrames--;
+          rafPending = true;
+          requestAnimationFrame(renderNow);
+        }
+      };
+      const requestRender = (extraFrames = 0) => {
+        dampingFrames = Math.max(dampingFrames, extraFrames);
+        if (!rafPending) {
+          rafPending = true;
+          requestAnimationFrame(renderNow);
+        }
+      };
+      controls.addEventListener("change", () => requestRender(18));
+      new ResizeObserver(() => {
+        const w = Math.max(1, hostEl.clientWidth), h = Math.max(1, hostEl.clientHeight);
+        camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h);
+        requestRender(1);
+      }).observe(hostEl);
+
+      const state = { scene, camera, renderer, controls, contentGroup, requestRender };
+      state.fitCamera = () => {
+        const box = new THREE.Box3().setFromObject(contentGroup);
+        if (box.isEmpty()) return;
+        const size = new THREE.Vector3(), center = new THREE.Vector3();
+        box.getSize(size); box.getCenter(center);
+        const dist = Math.max(size.x, size.y, size.z, 0.25) * 1.4;
+        camera.position.set(center.x + dist * 0.72, center.y + dist * 0.58, center.z + dist * 0.92);
+        controls.target.copy(center);
+        controls.update();
+        requestRender(2);
+      };
+      requestRender(1);
+      return state;
+    }
+
+    function updateOverlay3D() {
+      $("da3Overlay").textContent = display3d === "mesh" ? (lastMeshInfo || "Waiting for TSDF mesh...") : (lastCloudInfo || "Waiting for point cloud...");
+    }
+
+    function sync3dVisibility() {
+      $("btnViewPts").classList.toggle("active", display3d === "points");
+      $("btnViewMesh").classList.toggle("active", display3d === "mesh");
+      if (da3PointsObj) da3PointsObj.visible = display3d === "points";
+      if (da3MeshObj) da3MeshObj.visible = display3d === "mesh";
+      updateOverlay3D();
+      da3Viewer?.requestRender(1);
+    }
+
+    function applyBinaryCloud(buf) {
+      if (!da3Viewer || !THREE || buf.byteLength < 16) return;
+      const hdr = new Uint32Array(buf, 0, 4);
+      const seq = hdr[0], numPts = hdr[1], numLineVerts = hdr[2];
+      const offPts = 16, offLP = offPts + numPts * 12, offC = offLP + numLineVerts * 12, offLC = offC + numPts * 3;
+      const pts = new Float32Array(buf, offPts, numPts * 3);
+      const lpts = new Float32Array(buf, offLP, numLineVerts * 3);
+      const cols = new Uint8Array(buf, offC, numPts * 3);
+      const lcols = new Uint8Array(buf, offLC, numLineVerts * 3);
+
+      const pGeom = new THREE.BufferGeometry();
+      pGeom.setAttribute("position", new THREE.BufferAttribute(pts, 3));
+      pGeom.setAttribute("color", new THREE.BufferAttribute(cols, 3, true));
+      pGeom.computeBoundingSphere();
+      if (!da3PointsObj) {
+        da3PointsObj = new THREE.Points(pGeom, new THREE.PointsMaterial({ size: parseFloat($("ptSize").value), sizeAttenuation: true, vertexColors: true }));
+        da3Viewer.contentGroup.add(da3PointsObj);
+      } else { da3PointsObj.geometry.dispose(); da3PointsObj.geometry = pGeom; }
+
+      const lGeom = new THREE.BufferGeometry();
+      lGeom.setAttribute("position", new THREE.BufferAttribute(lpts, 3));
+      lGeom.setAttribute("color", new THREE.BufferAttribute(lcols, 3, true));
+      if (!da3LinesObj) {
+        da3LinesObj = new THREE.LineSegments(lGeom, new THREE.LineBasicMaterial({ vertexColors: true }));
+        da3Viewer.contentGroup.add(da3LinesObj);
+      } else { da3LinesObj.geometry.dispose(); da3LinesObj.geometry = lGeom; }
+
+      cloudSeq = seq;
+      lastCloudInfo = `Points #${seq} · ${numPts.toLocaleString()} pts · ${Math.round(numLineVerts / 16)} cameras`;
+      sync3dVisibility();
+      if (!da3HasFitted && numPts > 0) { da3Viewer.fitCamera(); da3HasFitted = true; }
+    }
+
+    function applyBinaryMesh(buf) {
+      if (!da3Viewer || !THREE || buf.byteLength < 16) return;
+      const hdr = new Uint32Array(buf, 0, 4);
+      const seq = hdr[0], numVerts = hdr[1], numFaces = hdr[2], numLineVerts = hdr[3];
+      const offV = 16, offF = offV + numVerts * 12, offLP = offF + numFaces * 12;
+      const offVC = offLP + numLineVerts * 12, offLC = offVC + numVerts * 3;
+      const offNorm = offLC + numLineVerts * 3;
+      const verts = new Float32Array(buf, offV, numVerts * 3);
+      const faces = new Uint32Array(buf, offF, numFaces * 3);
+      const vcols = new Uint8Array(buf, offVC, numVerts * 3);
+
+      const mGeom = new THREE.BufferGeometry();
+      mGeom.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+      mGeom.setAttribute("color", new THREE.BufferAttribute(vcols, 3, true));
+      mGeom.setIndex(new THREE.BufferAttribute(faces, 1));
+      if (numVerts > 0 && buf.byteLength >= offNorm + numVerts * 3) {
+        const vnI8 = new Int8Array(buf, offNorm, numVerts * 3);
+        mGeom.setAttribute("normal", new THREE.BufferAttribute(vnI8, 3, true));
+      } else {
+        mGeom.computeVertexNormals();
+      }
+      if (!da3MeshObj) {
+        const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.04, side: THREE.DoubleSide });
+        da3MeshObj = new THREE.Mesh(mGeom, mat);
+        da3Viewer.contentGroup.add(da3MeshObj);
+      } else { da3MeshObj.geometry.dispose(); da3MeshObj.geometry = mGeom; }
+
+      meshSeq = seq;
+      lastMeshInfo = `Solid TSDF Mesh #${seq} · ${numVerts.toLocaleString()} verts · ${numFaces.toLocaleString()} tris`;
+      sync3dVisibility();
+    }
+
+    async function fetchCloudIfNew(targetSeq) {
+      if (cloudFetching || !targetSeq || targetSeq <= cloudSeq) return;
+      cloudFetching = true;
+      try {
+        const r = await fetch(`/api/cloud/latest?since=${cloudSeq}`, { cache: "no-store" });
+        if (r.status === 200) applyBinaryCloud(await r.arrayBuffer());
+      } catch (e) {} finally { cloudFetching = false; }
+    }
+
+    async function fetchMeshIfNew(targetSeq) {
+      if (meshFetching || !targetSeq || targetSeq <= meshSeq) return;
+      meshFetching = true;
+      try {
+        const r = await fetch(`/api/mesh/latest?since=${meshSeq}`, { cache: "no-store" });
+        if (r.status === 200) applyBinaryMesh(await r.arrayBuffer());
+      } catch (e) {} finally { meshFetching = false; }
+    }
+
+    function applyGtVisibility(gtFlag) {
+      hasGt = !!gtFlag;
+      document.querySelectorAll(".sim-only").forEach((el) => el.classList.toggle("hidden", !hasGt));
+      $("scenesGrid").classList.toggle("single", !hasGt);
+      if (!hasGt && currentView === "gt") applyViewMode("undist", latestState?.system?.num_nodes || 5);
+    }
+
+    function buildCamCards(numNodes) {
+      const grid = $("camGrid"); grid.innerHTML = "";
+      for (let i = 0; i < numNodes; i++) {
+        const col = NODE_COLORS[i % NODE_COLORS.length];
+        const card = document.createElement("div");
+        card.id = `camCard_${i}`; card.className = "cam-card";
+        card.innerHTML = `
+          <div class="cam-head">
+            <span class="cam-tag"><span class="swatch" style="background:${col}"></span>Node ${i}<span id="camStale_${i}" class="pill stale">STALE</span><span id="camMoving_${i}" class="pill moving">MOVING</span></span>
+            <span id="camK1_${i}" style="color:var(--muted); font-weight:500;">k1 —</span>
+          </div>
+          <div id="camVp_${i}" class="cam-viewport"></div>
+          <div class="cam-stats">
+            <span>FPS <strong id="camFps_${i}">0.0</strong></span>
+            <span>MAD <strong id="camMad_${i}">0.0</strong></span>
+            <span>Age <strong id="camAge_${i}">—</strong></span>
+            <span>OK <strong id="camOk_${i}">0</strong></span>
+            <span>Drop <strong id="camDrop_${i}">0</strong></span>
+            <span>FEC <strong id="camFec_${i}">0</strong></span>
+          </div>
+          <div class="cam-stats" style="border-top:1px dashed var(--border); padding-top:4px; margin-top:2px;">
+            <span>Temp <strong id="camTemp_${i}">—</strong></span>
+            <span>Batt <strong id="camBatt_${i}">—</strong></span>
+            <span>RSSI <strong id="camRssi_${i}">—</strong></span>
+            <span>Edge <strong id="camEdge_${i}">—</strong></span>
+            <span>TSF <strong id="camTsf_${i}">—</strong></span>
+          </div>
+          <div class="cam-footer sim-only">
+            <span id="camPos_${i}" style="font-size:10px; color:var(--muted);">Base pose</span>
+            <button id="btnMove_${i}" class="tiny primary">Move (3s)</button>
+          </div>`;
+        grid.appendChild(card);
+        $(`btnMove_${i}`).addEventListener("click", () => sendControl({ move_node: i, move_duration_ms: 3000 }));
+      }
+      camCardsBuilt = true;
+      applyGtVisibility(hasGt);
+      applyViewMode(currentView, numNodes);
+    }
+
+    function applyViewMode(view, numNodes = 5) {
+      currentView = view; lastSeqs = {};
+      if (frameAbort) { frameAbort.abort(); frameAbort = null; }
+      document.querySelectorAll("#viewPills button[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+      for (let i = 0; i < numNodes; i++) {
+        const vp = $(`camVp_${i}`); if (!vp) continue;
+        vp.className = view === "split" ? "cam-viewport split" : "cam-viewport";
+        vp.innerHTML = view === "split"
+          ? `<img id="camImgRaw_${i}" alt="raw" /><img id="camImgUndist_${i}" alt="undist" /><div class="split-label left">WIRE</div><div class="split-label right">UNDIST</div>`
+          : `<img id="camImg_${i}" alt="${view}" />`;
+      }
+      fetchFramesIfChanged(true);
+    }
+
+    function framesNeedUpdate(nodes) {
+      if (!nodes) return false;
+      for (const n of nodes) {
+        const i = n.node_id;
+        if (currentView === "split") {
+          if (lastSeqs[`${i}_raw`] !== n.raw_seq || lastSeqs[`${i}_undist`] !== n.undist_seq) return true;
+        } else if (currentView === "raw") {
+          if (lastSeqs[i] !== n.raw_seq) return true;
+        } else if (currentView === "depth") {
+          if (lastSeqs[i] !== n.depth_seq) return true;
+        } else if (currentView === "undist") {
+          if (lastSeqs[i] !== n.undist_seq) return true;
+        } else if (currentView === "gt") {
+          if (lastSeqs[i] !== 1) return true;
+        }
+      }
+      return false;
+    }
+
+    async function fetchFramesIfChanged(force = false) {
+      if (!camCardsBuilt || frameFetching || document.hidden) return;
+      if (!force && !framesNeedUpdate(latestState?.nodes)) return;
+      frameFetching = true;
+      const view = currentView;
+      const ctrl = new AbortController(); frameAbort = ctrl;
+      const seqStr = Object.entries(lastSeqs).map(([k, v]) => `${k}:${v}`).join(",");
+      try {
+        const res = await fetch(`/api/frames?view=${encodeURIComponent(view)}&seqs=${encodeURIComponent(seqStr)}`, { cache: "no-store", signal: ctrl.signal });
+        if (!res.ok || view !== currentView) return;
+        const payload = await res.json();
+        if (payload.view !== currentView) return;
+        for (const [nid, entry] of Object.entries(payload.frames || {})) {
+          if (view === "split") {
+            for (const sub of ["raw", "undist"]) {
+              if (!entry[sub]) continue;
+              lastSeqs[`${nid}_${sub}`] = entry[sub].seq;
+              if (!entry[sub].unchanged && entry[sub].b64) {
+                const el = $(sub === "raw" ? `camImgRaw_${nid}` : `camImgUndist_${nid}`);
+                if (el) el.src = `data:${entry[sub].mime};base64,${entry[sub].b64}`;
+              }
+            }
+          } else {
+            lastSeqs[nid] = entry.seq;
+            if (!entry.unchanged && entry.b64) {
+              const el = $(`camImg_${nid}`);
+              if (el) el.src = `data:${entry.mime};base64,${entry.b64}`;
+            }
+          }
+        }
+      } catch (e) { if (e.name !== "AbortError") {} }
+      finally {
+        frameFetching = false;
+        if (frameAbort === ctrl) frameAbort = null;
+      }
+    }
+
+    function drawHistoryChart(batches) {
+      const canvas = $("historyChart");
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(300, Math.round(canvas.getBoundingClientRect().width || 600)), h = 210;
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+        canvas.width = w * dpr; canvas.height = h * dpr;
+        lastChartW = w;
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = "#0b1222"; ctx.fillRect(0, 0, w, h);
+      if (!batches || !batches.length) return;
+      const padL = 44, padR = 40, padT = 16, padB = 24, pw = w - padL - padR, ph = h - padT - padB;
+      const infVals = batches.map((b) => b.inference_time_s ?? 0);
+      const ateVals = batches.map((b) => b.pose_metrics ? b.pose_metrics.ate_rmse_m * 100.0 : null);
+      const maxInf = Math.max(0.5, ...infVals) * 1.15;
+      const maxAte = Math.max(2.0, ...ateVals.filter((v) => v != null)) * 1.2;
+
+      ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+      for (let g = 0; g <= 4; g++) {
+        const y = padT + (ph * g) / 4;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+        ctx.fillStyle = "#64748b"; ctx.font = "10px system-ui, sans-serif";
+        ctx.textAlign = "right"; ctx.fillText(((maxAte * (4 - g)) / 4).toFixed(1) + "cm", padL - 5, y + 3);
+        ctx.textAlign = "left"; ctx.fillText(((maxInf * (4 - g)) / 4).toFixed(1) + "s", w - padR + 5, y + 3);
+      }
+      const n = batches.length, stepX = n === 1 ? pw : pw / Math.max(1, n - 1);
+      const barW = Math.min(20, Math.max(4, (pw / Math.max(1, n)) * 0.45));
+      batches.forEach((b, i) => {
+        const x = n === 1 ? padL + pw / 2 : padL + i * stepX;
+        const bh = ((b.inference_time_s ?? 0) / maxInf) * ph;
+        ctx.fillStyle = "rgba(56, 189, 248, 0.28)";
+        ctx.fillRect(x - barW / 2, padT + ph - bh, barW, bh);
+      });
+      ctx.beginPath(); let started = false;
+      batches.forEach((b, i) => {
+        if (ateVals[i] == null) return;
+        const x = n === 1 ? padL + pw / 2 : padL + i * stepX;
+        const y = padT + ph - (ateVals[i] / maxAte) * ph;
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = "#34d399"; ctx.lineWidth = 2.0; ctx.stroke();
+    }
+
+    function renderTelemetry(state) {
+      latestState = state;
+      const sys = state.system, vram = state.vram, ctl = state.controls;
+      if (sys.has_gt !== hasGt || !camCardsBuilt) {
+        applyGtVisibility(sys.has_gt);
+      }
+      if (hasGt && gtViewer && !gtLoaded && GLTFLoader) {
+        gtLoaded = true;
+        new GLTFLoader().load(`/api/gt/scene.glb?t=${Date.now()}`, (gltf) => {
+          gtViewer.contentGroup.add(gltf.scene);
+          gtViewer.fitCamera();
+        });
+      }
+
+      const isDyn = ctl.recon_mode === "dynamic";
+      $("statusText").textContent = `${sys.status} · ${sys.keyframe_count} KFs · ${sys.recon_fps.toFixed(2)} FPS${sys.has_world_calib ? " · Metric World" : ""}`;
+      $("statusDot").className = "dot " + (sys.inference_running || sys.model_loading ? "busy" : "ok");
+      if (document.activeElement !== $("modelSelect")) $("modelSelect").value = ctl.model_name;
+      if (document.activeElement !== $("resSelect")) $("resSelect").value = String(ctl.process_res);
+      $("modelSelect").disabled = !!sys.model_loading;
+      if (vram.cuda_available && vram.total_mb > 0) {
+        $("vramFill").style.width = `${Math.min(100, (vram.reserved_mb / vram.total_mb) * 100).toFixed(1)}%`;
+        $("vramText").textContent = `${vram.allocated_mb.toFixed(0)} / ${vram.total_mb.toFixed(0)} MB`;
+      } else $("vramText").textContent = "CPU";
+
+      $("btnMode").className = isDyn ? "mode-dyn" : "mode-static";
+      $("btnMode").textContent = isDyn ? "Mode: DYNAMIC SCENE" : "Mode: STATIC SCAN";
+      $("btnSimScene").className = `sim-only ${ctl.sim_scene === "dynamic" ? "mode-dyn" : "on"}${hasGt ? "" : " hidden"}`;
+      $("btnSimScene").textContent = ctl.sim_scene === "dynamic" ? "Sim: Moving Obj" : "Sim: Static";
+      $("btnRayPose").className = ctl.use_ray_pose ? "on" : "off";
+      $("btnRayPose").textContent = `Ray Pose: ${ctl.use_ray_pose ? "ON" : "OFF"}`;
+      $("btnFilter").className = ctl.clean_filter ? "on" : "off";
+      $("btnFilter").textContent = `Edge/MV Filter: ${ctl.clean_filter ? "ON" : "OFF"}`;
+      $("btnCalibK").className = ctl.use_calib_k ? "on" : "off";
+      $("btnCalibK").textContent = `Known-K: ${ctl.use_calib_k ? "ON" : "OFF"}`;
+      $("btnBurst").className = ctl.burst_frames > 1 ? "on" : "off";
+      $("btnBurst").textContent = `Burst: ${ctl.burst_frames}×`;
+      $("btnUndist").className = ctl.undistort_enabled ? "on" : "off";
+      $("btnUndist").textContent = `Undist: ${ctl.undistort_enabled ? "ON" : "OFF"}`;
+      $("btnSync").className = ctl.capture_mode === "triggered" ? "on" : "off";
+      $("btnSync").textContent = `Sync: ${ctl.capture_mode === "triggered" ? "TRIG" : "FREE"}`;
+      $("btnMapAction").textContent = isDyn ? "Lock Rig & BG" : "Reset Map";
+      $("btnCont").className = ctl.continuous_inference ? "on" : "off";
+      $("btnCont").textContent = `Continuous: ${ctl.continuous_inference ? "ON" : "OFF"}`;
+      $("btnRun").disabled = sys.inference_running || ctl.trigger_pending || sys.model_loading;
+      $("btnRefine").disabled = isDyn || sys.inference_running || sys.model_loading;
+      $("btnRefine").textContent = `Hi-Res Refine (${Math.max(672, ctl.process_res)}px)`;
+
+      if (!camCardsBuilt) buildCamCards(sys.num_nodes);
+      state.nodes.forEach((n) => {
+        const i = n.node_id;
+        $(`camCard_${i}`)?.classList.toggle("stale", !!n.is_stale);
+        $(`camCard_${i}`)?.classList.toggle("moving", !!n.is_moving);
+        $(`camStale_${i}`)?.classList.toggle("show", !!n.is_stale);
+        $(`camMoving_${i}`)?.classList.toggle("show", !!n.is_moving);
+        if ($(`camK1_${i}`)) $(`camK1_${i}`).textContent = n.k1 != null ? `k1 ${n.k1.toFixed(3)}` : "k1 —";
+        if ($(`camFps_${i}`)) $(`camFps_${i}`).textContent = n.fps.toFixed(1);
+        if ($(`camMad_${i}`)) $(`camMad_${i}`).textContent = n.motion_mad.toFixed(1);
+        if ($(`camAge_${i}`)) $(`camAge_${i}`).textContent = n.age_ms != null ? `${n.age_ms.toFixed(0)}ms` : "—";
+        if ($(`camOk_${i}`)) $(`camOk_${i}`).textContent = n.frames_complete;
+        if ($(`camDrop_${i}`)) $(`camDrop_${i}`).textContent = n.frames_dropped;
+        if ($(`camFec_${i}`)) $(`camFec_${i}`).textContent = n.fec_recovered || 0;
+        const hw = n.hw;
+        if ($(`camTemp_${i}`)) $(`camTemp_${i}`).textContent = (hw && hw.temp_c != null && hw.temp_c > -100) ? `${hw.temp_c.toFixed(0)}°C` : "—";
+        if ($(`camBatt_${i}`)) $(`camBatt_${i}`).textContent = hw ? (hw.batt_pct >= 0 ? `${(hw.batt_mv / 1000).toFixed(2)}V/${hw.batt_pct}%` : "USB") : "—";
+        if ($(`camRssi_${i}`)) $(`camRssi_${i}`).textContent = (hw && hw.rssi != null) ? `${hw.rssi}dBm` : "—";
+        if ($(`camEdge_${i}`)) $(`camEdge_${i}`).textContent = (hw && hw.edge_state) ? hw.edge_state : "—";
+        if ($(`camTsf_${i}`)) $(`camTsf_${i}`).textContent = hw ? (hw.tsf_active ? "HW" : "SW") : "—";
+        if ($(`camPos_${i}`)) $(`camPos_${i}`).textContent = n.is_moving ? "In transit..." : (n.moved ? "Moved (KF added)" : "Base pose");
+        const bm = $(`btnMove_${i}`);
+        if (bm) { bm.disabled = !!n.is_moving || ctl.sim_scene === "dynamic"; bm.textContent = n.is_moving ? "Moving..." : (n.moved ? "Return (3s)" : "Move (3s)"); }
+      });
+
+      const active = (state.batches || [])[(state.batches || []).length - 1];
+      if (active) {
+        $("batchMeta").textContent = `${active.batch_name} · ${active.model_name} @ ${active.process_res}px · ${active.recon_mode}`;
+        const sqm = active.static_quality_metrics;
+        if (sqm) {
+          $("kpiKfs").textContent = `${sqm.keyframes} / 12`;
+          $("kpiBurstSub").textContent = `burst ${sqm.burst_frames}× · ${sqm.use_ray_pose ? "ray pose" : "cam head"}`;
+          const f = sqm.filter || {};
+          const stripped = (f.flying_px_pct || 0) + (f.mv_inconsistent_pct || 0);
+          $("kpiFilter").textContent = f.enabled ? `${stripped.toFixed(1)}%` : "OFF";
+          $("kpiFilterSub").textContent = f.enabled ? `edge ${f.flying_px_pct}% · mv ${f.mv_inconsistent_pct}%` : "unfiltered";
+          const m = sqm.mesh;
+          $("kpiMesh").textContent = m ? `${(m.num_faces / 1000).toFixed(1)}k` : "building…";
+          $("kpiMeshSub").textContent = m ? `${m.tsdf_ms.toFixed(0)} ms (${m.voxel_res}³)` : "async TSDF";
+        }
+        const pm = active.pose_metrics;
+        $("kpiAte").textContent = pm ? `${(pm.ate_rmse_m * 100).toFixed(2)} cm` : "—";
+        $("kpiRot").textContent = pm ? `rot ${pm.rot_err_mean_deg.toFixed(2)}°` : (sys.has_world_calib ? "world calib" : "locked");
+        $("kpiInf").textContent = `${active.forward_ms.toFixed(0)} / ${active.post_ms.toFixed(0)} ms`;
+        $("kpiFps").textContent = `${(sys.recon_fps > 0 ? sys.recon_fps : (1 / Math.max(0.05, active.total_time_s))).toFixed(2)} FPS`;
+        $("kpiVram").textContent = active.vram_peak_mb != null ? `${active.vram_peak_mb.toFixed(0)}` : "—";
+        $("kpiSkew").textContent = active.clock_sync === "mixed" ? "MIXED" : (active.inter_node_skew_ms != null ? `${active.inter_node_skew_ms.toFixed(1)} ms` : "—");
+        $("kpiSyncMode").textContent = `${active.capture_mode.toUpperCase()} · ${active.clock_sync || "tsf"} · rx ${active.rx_spread_ms.toFixed(0)}ms`;
+        $("kpiConf").textContent = active.conf_stats ? active.conf_stats.mean.toFixed(2) : "—";
+        $("kpiDepthShape").textContent = active.depth_shape ? active.depth_shape.join("×") : "—";
+        $("kpiAnc").textContent = active.anchor_metrics?.anchor_rmse_cm != null ? `${active.anchor_metrics.anchor_rmse_cm.toFixed(2)} cm` : "ref";
+        $("kpiBf16").textContent = active.bf16 ? "bfloat16" : "fp32";
+
+        const tbody = $("metricsBody"); tbody.innerHTML = "";
+        state.nodes.forEach((n) => {
+          const i = n.node_id;
+          const dn = active.depth_stats?.per_node?.find((x) => x.node_id === i);
+          const cn = active.conf_stats?.per_node?.find((x) => x.node_id === i);
+          const pni = pm?.per_node?.find((x) => x.node_id === i);
+          const tr = document.createElement("tr");
+          tr.innerHTML = `<td><span class="swatch" style="background:${n.color}; margin-right:6px;"></span>Node ${i}</td><td>${dn ? dn.min.toFixed(2) : "—"}</td><td>${dn ? dn.mean.toFixed(2) : "—"}</td><td>${dn ? dn.max.toFixed(2) : "—"}</td><td>${cn ? cn.mean.toFixed(2) : "—"}</td><td>${pni ? (pni.pos_err_m * 100).toFixed(2) + " cm" : "—"}</td><td>${n.motion_mad.toFixed(1)}</td><td>${n.drop_pct.toFixed(1)}% / ${n.fec_recovered || 0}</td>`;
+          tbody.appendChild(tr);
+        });
+      }
+      drawHistoryChart(state.batches || []);
+      fetchCloudIfNew(sys.cloud_seq);
+      fetchMeshIfNew(sys.mesh_seq);
+      fetchFramesIfChanged(false);
+    }
+
+    async function sendControl(payload) {
+      try {
+        const res = await fetch("/api/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } catch (e) { $("statusText").textContent = `Control error: ${e.message}`; }
+    }
+
+    function connectEvents() {
+      let fallbackTimer = null;
+      const startFallback = () => {
+        if (fallbackTimer) return;
+        fallbackTimer = setInterval(async () => {
+          try {
+            const res = await fetch("/api/state", { cache: "no-store" });
+            if (res.ok) renderTelemetry(await res.json());
+          } catch (e) {}
+        }, 600);
+      };
+      if (typeof EventSource === "undefined") { startFallback(); return; }
+      const es = new EventSource("/api/events");
+      es.addEventListener("state", (ev) => {
+        if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+        try { renderTelemetry(JSON.parse(ev.data)); } catch (e) {}
+      });
+      es.onerror = () => startFallback();
+    }
+
+    document.querySelectorAll("#viewPills button[data-view]").forEach((btn) => btn.addEventListener("click", () => applyViewMode(btn.dataset.view, latestState?.system?.num_nodes || 5)));
+    $("modelSelect").addEventListener("change", (e) => { da3HasFitted = false; sendControl({ model_name: e.target.value }); });
+    $("resSelect").addEventListener("change", (e) => sendControl({ process_res: parseInt(e.target.value, 10) }));
+    $("btnResetCams").addEventListener("click", () => sendControl({ reset_nodes: true }));
+    $("btnMode").addEventListener("click", () => { da3HasFitted = false; sendControl({ recon_mode: latestState?.controls?.recon_mode === "dynamic" ? "static_scan" : "dynamic", trigger_batch: true }); });
+    $("btnSimScene").addEventListener("click", () => sendControl({ sim_scene: latestState?.controls?.sim_scene === "dynamic" ? "static" : "dynamic", trigger_batch: true }));
+    $("btnRayPose").addEventListener("click", () => sendControl({ use_ray_pose: !(latestState?.controls?.use_ray_pose ?? true), trigger_batch: true }));
+    $("btnFilter").addEventListener("click", () => sendControl({ clean_filter: !(latestState?.controls?.clean_filter ?? true), trigger_batch: true }));
+    $("btnCalibK").addEventListener("click", () => sendControl({ use_calib_k: !(latestState?.controls?.use_calib_k ?? false), trigger_batch: true }));
+    $("btnBurst").addEventListener("click", () => sendControl({ burst_frames: (latestState?.controls?.burst_frames ?? 4) > 1 ? 1 : 4 }));
+    $("btnUndist").addEventListener("click", () => sendControl({ undistort_enabled: !(latestState?.controls?.undistort_enabled ?? true) }));
+    $("btnSync").addEventListener("click", () => sendControl({ capture_mode: latestState?.controls?.capture_mode === "triggered" ? "free" : "triggered" }));
+    $("btnAddKf").addEventListener("click", () => sendControl({ add_keyframes: true }));
+    $("btnLockAe").addEventListener("click", () => {
+      allAeLocked = !allAeLocked;
+      $("btnLockAe").className = allAeLocked ? "on" : "off";
+      $("btnLockAe").textContent = allAeLocked ? "AE: LOCKED" : "Lock All AE";
+      sendControl({ lock_all_exposure: allAeLocked });
+    });
+    $("btnCalibWorld").addEventListener("click", () => sendControl({ calibrate_world: true }));
+    $("btnMapAction").addEventListener("click", () => { da3HasFitted = false; sendControl(latestState?.controls?.recon_mode === "dynamic" ? { lock_rig_bg: true } : { reset_map: true, trigger_batch: true }); });
+    $("btnRefine").addEventListener("click", () => sendControl({ refine_hires: true }));
+    $("btnCont").addEventListener("click", () => sendControl({ continuous_inference: !(latestState?.controls?.continuous_inference ?? false) }));
+    $("btnRun").addEventListener("click", () => sendControl({ trigger_batch: true }));
+    $("btnViewPts").addEventListener("click", () => { display3d = "points"; sync3dVisibility(); });
+    $("btnViewMesh").addEventListener("click", () => { display3d = "mesh"; sync3dVisibility(); });
+    $("ptSize").addEventListener("input", (e) => { if (da3PointsObj) { da3PointsObj.material.size = parseFloat(e.target.value); da3Viewer?.requestRender(1); } });
+    $("gtMode3d").addEventListener("click", () => { $("gtMode3d").classList.add("active"); $("gtModeImg").classList.remove("active"); $("gtCanvasHost").style.display = "block"; $("gtOverviewImg").style.display = "none"; gtViewer?.requestRender(1); });
+    $("gtModeImg").addEventListener("click", () => { $("gtModeImg").classList.add("active"); $("gtMode3d").classList.remove("active"); $("gtCanvasHost").style.display = "none"; $("gtOverviewImg").style.display = "block"; });
+    $("gtReset").addEventListener("click", () => gtViewer?.fitCamera());
+    $("da3Reset").addEventListener("click", () => da3Viewer?.fitCamera());
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) fetchFramesIfChanged(true); });
+    window.addEventListener("resize", () => { if (latestState) drawHistoryChart(latestState.batches || []); });
+
+    (async () => {
+      await loadThree();
+      gtViewer = createViewer($("gtCanvasHost"), { addLights: true, addGrid: true });
+      da3Viewer = createViewer($("da3CanvasHost"), { addLights: true, addGrid: true });
+      const res = await fetch("/api/state", { cache: "no-store" });
+      if (res.ok) renderTelemetry(await res.json());
+      connectEvents();
+    })();
+  </script>
+</body>
+</html>

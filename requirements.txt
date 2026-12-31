@@ -1,0 +1,27 @@
+# Core host dependencies for node-imaging (Python 3.12)
+# Install PyTorch CUDA wheels from:
+#   --extra-index-url https://download.pytorch.org/whl/cu132
+# Apply patches/da3_pytorch216.patch to ./Depth-Anything-3 for PyTorch 2.16+.
+#
+# Install cleanly with:
+#   uv pip install --no-cache -r requirements.txt
+
+torch==2.16.0+cu132
+torchvision==0.29.2+cu132
+numpy==1.26.4
+opencv-python==4.11.0.86
+pillow==13.0.0
+scipy==1.17.1
+open3d==0.20.0
+trimesh==5.2.6
+fastapi==0.170.8
+uvicorn==0.58.0
+pydantic==2.14.4
+addict==2.4.0
+einops==0.8.2
+huggingface-hub==2.9.0
+safetensors==0.8.0
+omegaconf==2.4.0
+pycolmap==4.2.1
+evo==1.39.0
+-e ./Depth-Anything-3

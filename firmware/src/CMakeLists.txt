@@ -1,0 +1,28 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "camera_ctrl.c"
+        "net_stream.c"
+        "nvs_config.c"
+        "ota_server.c"
+        "hw_periph.c"
+        "edge_gate.c"
+        "ble_prov.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        esp_wifi
+        nvs_flash
+        esp_netif
+        esp_event
+        esp_timer
+        esp_http_server
+        app_update
+        driver
+        esp_driver_rmt
+        esp_driver_tsens
+        esp_driver_gpio
+        esp_adc
+        bt
+        esp32-camera
+        espressif__esp_jpeg
+)
